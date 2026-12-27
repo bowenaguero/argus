@@ -51,6 +51,11 @@ class OrgLookup:
 
         return None
 
+    def is_managed(self, ip: str) -> bool:
+        """Return True if any org database lists this IP."""
+        self.load_databases()
+        return self.lookup_ip(ip) is not None
+
     def _lookup_in_database(self, ip: str, conn: sqlite3.Connection) -> dict | None:
         with suppress(Exception):
             cursor = conn.execute("SELECT org_id, platform FROM data WHERE ip = ? LIMIT 1", (ip,))

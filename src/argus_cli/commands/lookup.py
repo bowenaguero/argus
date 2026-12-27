@@ -86,10 +86,11 @@ class LookupCommand:
 
     def _collect_ips(self, ip: str | None, file: Path | None) -> list[str]:
         ips = []
+        is_org_managed = self.lookup_service.org_lookup.is_managed
         if ip:
             if "/" in ip:
                 try:
-                    expanded = self.file_parser.expand_cidr(ip)
+                    expanded = self.file_parser.expand_cidr(ip, keep_private=is_org_managed)
                     ips.extend(expanded)
                     self.console.print(f"[green]✓[/green] Expanded CIDR block {ip} into {len(expanded)} IP(s)")
                 except ValueError as e:
@@ -101,12 +102,12 @@ class LookupCommand:
             try:
                 with self.console.status(f"[bold blue]Reading file {file}...", spinner="dots"):
                     content = self.file_parser.read_file_content(str(file))
-                    extracted = self.file_parser.extract_ips(content)
+                    extracted = self.file_parser.extract_ips(content, keep_private=is_org_managed)
                 if extracted:
                     ips.extend(extracted)
-                    self.console.print(f"[green]✓[/green] Extracted {len(extracted)} unique public IP(s) from file")
+                    self.console.print(f"[green]✓[/green] Extracted {len(extracted)} unique IP(s) from file")
                 else:
-                    self.console.print("[yellow]⚠[/yellow] Warning: No public IPs found in file")
+                    self.console.print("[yellow]⚠[/yellow] Warning: No public or org-managed IPs found in file")
             except FileNotFoundError as e:
                 self.console.print(f"[red]✗ Error:[/red] File '[cyan]{file}[/cyan]' not found")
                 raise typer.Exit(1) from e
