@@ -28,7 +28,7 @@ class LookupCommand:
         ip: str | None,
         file: Path | None,
         output: str | None,
-        output_format: str,
+        output_format: str | None,
         exclude_country: list[str] | None,
         exclude_city: list[str] | None,
         exclude_asn: list[int] | None,
@@ -77,12 +77,20 @@ class LookupCommand:
         self.console.print(self.formatter.format_table(sorted_results, capabilities))
 
         if output is not None:
-            self.formatter.write_to_file(sorted_results, output, output_format, capabilities)
+            file_format = self._resolve_output_format(output, output_format)
+            self.formatter.write_to_file(sorted_results, output, file_format, capabilities)
 
         elapsed_time = time.time() - start_time
         self.console.print(f"\n[dim]Processed {len(ips)} IP(s) in {elapsed_time:.2f}s[/dim]")
 
         return sorted_results
+
+    @staticmethod
+    def _resolve_output_format(output: str, output_format: str | None) -> str:
+        """Use the requested format, or infer it from the output file extension."""
+        if output_format:
+            return output_format
+        return "csv" if Path(output).suffix.lower() == ".csv" else "json"
 
     def _collect_ips(self, ip: str | None, file: Path | None) -> list[str]:
         ips = []

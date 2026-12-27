@@ -6,7 +6,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from typer.testing import CliRunner
 
+from argus_cli.argus import app
 from argus_cli.commands.lookup import LookupCommand
 from argus_cli.commands.setup import SetupCommand
 from argus_cli.services.lookup import DataSourceCapabilities
@@ -269,3 +271,32 @@ class TestLookupCommand:
         assert sorted_results[0]["asn"] == 13335
         assert sorted_results[1]["asn"] == 15169
         assert sorted_results[2]["asn"] is None
+
+    @pytest.mark.parametrize(
+        ("args", "is_csv"),
+        [
+            (["-o", "results.csv"], True),
+            (["-o", "RESULTS.CSV"], True),
+            (["-o", "results.json"], False),
+            (["-o", "results.txt"], False),
+            (["-o", "results.txt", "-fmt", "csv"], True),
+            (["-o", "results.csv", "-fmt", "json"], False),
+        ],
+    )
+    def test_output_format_follows_extension(self, args, is_csv, tmp_path, monkeypatch):
+        """The file extension picks the format unless -fmt is given."""
+        monkeypatch.chdir(tmp_path)
+        results = [{"ip": "8.8.8.8", "country": "United States", "error": None}]
+        capabilities = DataSourceCapabilities(has_proxy=False, has_org=False)
+
+        with (
+            patch("argus_cli.argus.UpdateChecker"),
+            patch("argus_cli.commands.lookup.DatabaseManager"),
+            patch("argus_cli.commands.lookup.GeoIPLookup") as mock_lookup,
+        ):
+            mock_lookup.return_value.lookup_ips.return_value = (results, capabilities)
+            outcome = CliRunner().invoke(app, ["lookup", "8.8.8.8", *args])
+
+        assert outcome.exit_code == 0
+        content = (tmp_path / args[1]).read_text()
+        assert content.startswith('"ip"' if is_csv else "[")
