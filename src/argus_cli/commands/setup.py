@@ -86,5 +86,10 @@ class SetupCommand:
             self.console.print()
 
     def _save_config(self, config_data: dict) -> None:
-        with open(self.config.config_file, "w", encoding="utf-8") as f:
+        def owner_only(path: str, flags: int) -> int:
+            return os.open(path, flags, 0o600)
+
+        with open(self.config.config_file, "w", encoding="utf-8", opener=owner_only) as f:
+            # The mode above only applies to new files, so tighten an existing one before writing keys.
+            self.config.restrict_config_file()
             json.dump(config_data, f, indent=2)
