@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 
+import geoip2.errors
+
 from argus_cli.services.lookup import GeoIPLookup
 
 
@@ -50,9 +52,8 @@ class TestLookupIP:
         city_reader = Mock()
         asn_reader = Mock()
 
-        import geoip2.errors
-
         city_reader.city.side_effect = geoip2.errors.AddressNotFoundError("IP not found")
+        asn_reader.asn.side_effect = geoip2.errors.AddressNotFoundError("IP not found")
 
         lookup_service = GeoIPLookup("", "", "", "")
         result = lookup_service.lookup_ip(city_reader, asn_reader, None, None, "1.2.3.4")
@@ -122,3 +123,74 @@ class TestLookupIP:
         assert result["domain"] is None
         assert result["error"] is None
         assert result["ip"] == "8.8.8.8"
+
+
+class TestPartialRecords:
+    """A database with no entry for an IP must not hide what the other sources know."""
+
+    NOT_FOUND = geoip2.errors.AddressNotFoundError("IP not found")
+
+    def _readers(self, city_found: bool, asn_found: bool):
+        city_reader, asn_reader = Mock(), Mock()
+        if city_found:
+            city_reader.city.return_value.city.name = "Berlin"
+            city_reader.city.return_value.country.name = "Germany"
+        else:
+            city_reader.city.side_effect = self.NOT_FOUND
+        if asn_found:
+            asn_reader.asn.return_value.autonomous_system_number = 24940
+            asn_reader.asn.return_value.autonomous_system_organization = "Hetzner"
+        else:
+            asn_reader.asn.side_effect = self.NOT_FOUND
+        return city_reader, asn_reader
+
+    def test_missing_asn_keeps_location_and_proxy(self):
+        proxy_db = Mock()
+        proxy_db.get_all.return_value = {
+            "proxy_type": "VPN",
+            "country_short": "DE",
+            "isp": "Example",
+            "usage_type": "DCH",
+        }
+        service = GeoIPLookup("", "", "", "")
+        service.has_proxy_db = True
+
+        city_reader, asn_reader = self._readers(True, False)
+        result = service.lookup_ip(city_reader, asn_reader, proxy_db, None, "5.9.1.1")
+
+        assert result["error"] is None
+        assert result["city"] == "Berlin"
+        assert result["proxy_type"] == "VPN"
+        assert result["asn"] is None
+
+    def test_missing_city_keeps_asn(self):
+        service = GeoIPLookup("", "", "", "")
+
+        city_reader, asn_reader = self._readers(False, True)
+        result = service.lookup_ip(city_reader, asn_reader, None, None, "5.9.1.1")
+
+        assert result["error"] is None
+        assert result["asn"] == 24940
+        assert result["country"] is None
+
+    def test_org_match_survives_missing_city_and_asn(self):
+        service = GeoIPLookup("", "", "", "")
+        service.org_lookup = Mock(has_org_dbs=True)
+        service.org_lookup.lookup_ip.return_value = {"org_managed": True, "org_id": "org-1", "platform": "aws"}
+
+        city_reader, asn_reader = self._readers(False, False)
+        result = service.lookup_ip(city_reader, asn_reader, None, None, "10.0.0.1")
+
+        assert result["error"] is None
+        assert result["org_managed"] is True
+        assert result["org_id"] == "org-1"
+
+    def test_no_source_has_the_ip(self):
+        service = GeoIPLookup("", "", "", "")
+        service.org_lookup = Mock(has_org_dbs=True)
+        service.org_lookup.lookup_ip.return_value = None
+
+        city_reader, asn_reader = self._readers(False, False)
+        result = service.lookup_ip(city_reader, asn_reader, None, None, "10.0.0.1")
+
+        assert result == {"ip": "10.0.0.1", "error": "IP not found in database"}
