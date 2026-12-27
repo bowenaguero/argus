@@ -1,4 +1,6 @@
 import io
+import zipfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -124,3 +126,33 @@ class TestSecretRedaction:
     def test_redacts_percent_encoded_secret(self):
         url = "https://example.com/?token=a%2Fb%2Bc"
         assert redact_secrets("failed: a/b+c and a%2Fb%2Bc", url) == "failed: *** and ***"
+
+
+class TestIp2proxyExtraction:
+    def _download(self, tmp_path, archive: bytes) -> bool:
+        config = MagicMock(data_dir=tmp_path, state_file=str(tmp_path / "state.json"))
+        manager = DatabaseManager(config, MagicMock(spec=Console))
+        with patch.object(manager, "_download_file", side_effect=lambda url, path, _: Path(path).write_bytes(archive)):
+            return manager.download_ip2proxy_database("token", "PX11LITEBIN", str(tmp_path / "proxy.bin"))
+
+    def _archive(self, content: bytes) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+            archive.writestr("IP2PROXY.BIN", content)
+        return buffer.getvalue()
+
+    def test_corrupt_archive_keeps_existing_database(self, tmp_path):
+        (tmp_path / "proxy.bin").write_bytes(b"working copy")
+        archive = bytearray(self._archive(b"N" * 5000))
+        archive[1000] ^= 0xFF  # breaks the CRC check
+
+        assert self._download(tmp_path, bytes(archive)) is True
+        assert [p.name for p in tmp_path.iterdir()] == ["proxy.bin"]
+        assert (tmp_path / "proxy.bin").read_bytes() == b"working copy"
+
+    def test_valid_archive_replaces_existing_database(self, tmp_path):
+        (tmp_path / "proxy.bin").write_bytes(b"old")
+
+        assert self._download(tmp_path, self._archive(b"new")) is True
+        assert (tmp_path / "proxy.bin").read_bytes() == b"new"
+        assert not (tmp_path / "proxy.bin.partial").exists()

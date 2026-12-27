@@ -202,8 +202,15 @@ class DatabaseManager:
                 raise ValueError(msg)
 
             bin_file = bin_files[0]
-            with zip_ref.open(bin_file) as source, open(db_path, "wb") as target:
-                target.write(source.read())
+            # Extract next to the database and swap it in, so a corrupt archive cannot damage the current copy.
+            partial_path = f"{db_path}.partial"
+            try:
+                with zip_ref.open(bin_file) as source, open(partial_path, "wb") as target:
+                    shutil.copyfileobj(source, target)
+                os.replace(partial_path, db_path)
+            except Exception:
+                Path(partial_path).unlink(missing_ok=True)
+                raise
 
         os.remove(temp_file)
 
