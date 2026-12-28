@@ -4,12 +4,13 @@ import re
 import shutil
 import tarfile
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 
 import requests
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -21,13 +22,16 @@ from rich.progress import (
 
 from ..core.exceptions import ConfigurationError, DatabaseError
 from ..utils.logger import get_logger
+from .greynoise import GreyNoiseReader
 
 logger = get_logger()
 
 IP2PROXY_DB_CODE = "PX11LITEBIN"
 IPINFO_EDITION_ID = "ipinfo_lite"
 GREYNOISE_EDITION_ID = "greynoise_psychic"
-GREYNOISE_REFRESH_HOURS = 168  # 7 days — 30-day rolling window changes slowly
+GREYNOISE_REFRESH_HOURS = 168  # a 30-day window changes slowly, and the download is large
+GREYNOISE_DAYS = 30
+GREYNOISE_TIMEOUT = 600  # the server builds the date range before it sends the first byte
 SECRET_PARAMS = ("license_key", "token")
 
 
@@ -150,19 +154,20 @@ class DatabaseManager:
             return True
 
         logger.debug("Downloading GreyNoise Psychic database (30-day range, Model 2)")
-        end_date = datetime.now().strftime("%Y-%m-%d")
-        start_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+        end_date = datetime.now(timezone.utc).date()
+        start_date = end_date - timedelta(days=GREYNOISE_DAYS - 1)
         url = f"https://psychic.labs.greynoise.io/v1/psychic/generate/{start_date}/{end_date}/2"
         temp_file = str(self.config.data_dir / "temp_greynoise.bin")
 
         self.console.print("[dim]GreyNoise (30-day range) — first download may take a few minutes[/dim]")
 
         try:
-            self._download_file(url, temp_file, "GreyNoise Psychic", headers={"key": api_key})
+            self._download_file(url, temp_file, "GreyNoise Psychic", {"key": api_key}, GREYNOISE_TIMEOUT)
+            GreyNoiseReader(temp_file).close()
             shutil.move(temp_file, db_path)
             self._update_state(GREYNOISE_EDITION_ID)
         except Exception as e:
-            self.console.print(f"[red]✗ Error:[/red] {e}", style="bold")
+            self.console.print(f"[red]✗ Error:[/red] {escape(str(e).replace(api_key, '***'))}", style="bold")
             if os.path.exists(temp_file):
                 os.remove(temp_file)
             if os.path.exists(db_path):
@@ -173,7 +178,9 @@ class DatabaseManager:
             self.console.print("[green]✓[/green] GreyNoise Psychic database downloaded successfully")
             return True
 
-    def _download_file(self, url: str, temp_file: str, description: str, headers: dict | None = None) -> None:
+    def _download_file(
+        self, url: str, temp_file: str, description: str, headers: dict | None = None, timeout: int = 60
+    ) -> None:
         with Progress(
             SpinnerColumn(),
             TextColumn("[bold blue]{task.description}"),
@@ -184,15 +191,11 @@ class DatabaseManager:
         ) as progress:
             task = progress.add_task(f"Downloading {description}", total=None)
 
-            with requests.get(url, stream=True, timeout=120, headers=headers or {}) as r:
-                if r.status_code in [401, 403]:
-                    msg = f"{r.status_code} {r.reason}: Invalid or expired download token"
-                    raise requests.exceptions.HTTPError(msg)
+            with requests.get(url, stream=True, timeout=timeout, headers=headers) as r:
                 if r.status_code >= 400:
-                    body = r.text[:500] if r.text else "(no body)"
-                    msg = f"{r.status_code} {r.reason} — {body}"
+                    reason = "Invalid or expired download token. " if r.status_code in [401, 403] else ""
+                    msg = f"{r.status_code} {r.reason}: {reason}{r.text[:500]}"
                     raise requests.exceptions.HTTPError(msg)
-                r.raise_for_status()
 
                 content_type = r.headers.get("content-type", "")
                 if "text" in content_type.lower() or "html" in content_type.lower():
@@ -200,7 +203,7 @@ class DatabaseManager:
                     msg = f"Invalid token or download limit exceeded for {description}. Please check your account."
                     raise requests.exceptions.HTTPError(msg)
 
-                total_size = int(r.headers.get("content-length", 0))
+                total_size = int(r.headers.get("content-length", 0)) or None
                 progress.update(task, total=total_size)
 
                 with open(temp_file, "wb") as f:

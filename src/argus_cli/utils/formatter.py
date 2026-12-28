@@ -16,6 +16,8 @@ from ..core.exceptions import FileOperationError
 if TYPE_CHECKING:
     from ..services.lookup import DataSourceCapabilities
 
+GREYNOISE_COLORS = {"malicious": "red", "suspicious": "yellow", "benign": "green"}
+
 
 class ResultFormatter:
     def __init__(self, console: Console):
@@ -151,10 +153,12 @@ class ResultFormatter:
         return " ".join(parts) if parts else "-"
 
     def _format_greynoise_panel_line(self, result: dict) -> Text | None:
-        if not result.get("greynoise_seen"):
+        if result.get("greynoise_seen") is None:
             return None
+        if not result["greynoise_seen"]:
+            return Text("GreyNoise: ", style="bright_yellow") + Text("not seen", style="dim")
         classification = result.get("greynoise_classification") or "unknown"
-        color = {"malicious": "red", "suspicious": "yellow"}.get(classification, "dim")
+        color = GREYNOISE_COLORS.get(classification, "dim")
         line = Text("GreyNoise: ", style="bright_yellow") + Text(classification, style=color)
         if result.get("greynoise_3wh") is not None:
             line += Text(f"  3WH: {'✓' if result['greynoise_3wh'] else '✗'}", style="dim")
@@ -164,7 +168,7 @@ class ResultFormatter:
         if not result.get("greynoise_seen"):
             return "-"
         classification = result.get("greynoise_classification") or "unknown"
-        color = {"malicious": "red", "suspicious": "yellow"}.get(classification, "dim")
+        color = GREYNOISE_COLORS.get(classification, "dim")
         return f"[{color}]{classification}[/{color}]"
 
     def _format_network_cell(self, result: dict) -> str:

@@ -5,7 +5,6 @@ import geoip2.database
 import geoip2.errors
 import IP2Proxy
 import maxminddb
-from greynoise_psychic.bitmap import Psychic2Parser
 from rich.progress import (
     BarColumn,
     Progress,
@@ -15,6 +14,7 @@ from rich.progress import (
 )
 
 from ..utils.logger import get_logger
+from .greynoise import GreyNoiseReader
 from .org_lookup import OrgLookup
 
 logger = get_logger()
@@ -69,7 +69,7 @@ class GeoIPLookup:
             "org_managed": False,
             "org_id": None,
             "platform": None,
-            "greynoise_seen": False,
+            "greynoise_seen": None,
             "greynoise_classification": None,
             "greynoise_3wh": None,
             "error": None,
@@ -112,7 +112,10 @@ class GeoIPLookup:
 
     @staticmethod
     def _has_enrichment(result: dict) -> bool:
-        return any(result.get(field) for field in ("org_managed", "domain", "proxy_type", "isp", "usage_type", "greynoise_seen"))
+        return any(
+            result.get(field)
+            for field in ("org_managed", "domain", "proxy_type", "isp", "usage_type", "greynoise_seen")
+        )
 
     def _enrich_org(self, result: dict, ip: str) -> None:
         if not self.org_lookup.has_org_dbs:
@@ -138,25 +141,21 @@ class GeoIPLookup:
         except Exception:
             logger.debug(f"IPinfo lookup failed for {ip}")
 
-    def _enrich_greynoise(self, result: dict, greynoise_reader, ip: str) -> None:
+    def _enrich_greynoise(self, result: dict, greynoise_reader: GreyNoiseReader, ip: str) -> None:
+        record = greynoise_reader.lookup(ip)
+        result["greynoise_seen"] = record is not None
+        if record:
+            result["greynoise_classification"] = record["classification"]
+            result["greynoise_3wh"] = record["3wh"]
+
+    def _open_greynoise(self) -> GreyNoiseReader | None:
+        if not self.greynoise_db_path or not os.path.exists(self.greynoise_db_path):
+            return None
         try:
-            record = greynoise_reader.lookup_ip(ip)
-            logger.debug(f"GreyNoise raw record for {ip}: {record}")
-            if not record:
-                return
-            classifications = record.get("classifications", {})
-            seen = bool(classifications.get("seen", False))
-            result["greynoise_seen"] = seen
-            if seen:
-                if classifications.get("malicious"):
-                    result["greynoise_classification"] = "malicious"
-                elif classifications.get("suspicious"):
-                    result["greynoise_classification"] = "suspicious"
-                else:
-                    result["greynoise_classification"] = "unknown"
-                result["greynoise_3wh"] = bool(classifications.get("3wh_completed", False))
-        except Exception as e:
-            logger.debug(f"GreyNoise lookup failed for {ip}: {e}")
+            return GreyNoiseReader(self.greynoise_db_path)
+        except (OSError, ValueError) as e:
+            logger.warning(f"GreyNoise results are unavailable: {e}")
+            return None
 
     def lookup_ips(self, ips: list[str]) -> tuple[list[dict], DataSourceCapabilities]:
         logger.debug(f"Starting batch lookup for {len(ips)} IP(s)")
@@ -177,14 +176,7 @@ class GeoIPLookup:
         if self.ipinfo_db_path and os.path.exists(self.ipinfo_db_path):
             ipinfo_reader = maxminddb.open_database(self.ipinfo_db_path)
 
-        greynoise_reader = None
-        if self.greynoise_db_path and os.path.exists(self.greynoise_db_path):
-            try:
-                greynoise_reader = Psychic2Parser(self.greynoise_db_path)
-                stats = greynoise_reader.get_stats()
-                logger.debug(f"GreyNoise DB loaded: model={stats.get('model')}, version={stats.get('version')}, dates={stats.get('start_date')}..{stats.get('end_date')}, counts={stats.get('bitmap_counts')}")
-            except Exception as e:
-                logger.warning(f"GreyNoise DB failed to load ({self.greynoise_db_path}): {e}")
+        greynoise_reader = self._open_greynoise()
 
         capabilities = DataSourceCapabilities(
             has_proxy=proxy_db is not None,
@@ -224,6 +216,8 @@ class GeoIPLookup:
                 proxy_db.close()
             if ipinfo_reader:
                 ipinfo_reader.close()
+            if greynoise_reader:
+                greynoise_reader.close()
             self.org_lookup.close()
 
         return results, capabilities
