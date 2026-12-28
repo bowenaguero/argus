@@ -1,5 +1,6 @@
 import json
 import os
+from contextlib import suppress
 from pathlib import Path
 
 from platformdirs import user_data_dir
@@ -25,9 +26,16 @@ class Config:
         if not os.path.exists(self.config_file):
             return None
 
+        self.restrict_config_file()
+
         try:
             with open(self.config_file, encoding="utf-8") as f:
                 config = json.load(f)
                 return config.get(license_key_name)
         except Exception:
             return None
+
+    def restrict_config_file(self) -> None:
+        """Make the API key file readable by its owner only."""
+        with suppress(OSError):
+            os.chmod(self.config_file, 0o600)

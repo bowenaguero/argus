@@ -1,5 +1,7 @@
 """Tests for command classes."""
 
+import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -75,6 +77,21 @@ class TestSetupCommand:
             with pytest.raises(SystemExit) as exc_info:
                 setup_command_with_mock_config.execute()
             assert exc_info.value.code == 1
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_saved_keys_are_owner_only(self, setup_command, tmp_path, existing):
+        """API keys must not be readable by other users, even if the file was before."""
+        keys = tmp_path / "keys.json"
+        if existing:
+            keys.write_text("{}")
+            keys.chmod(0o644)
+        setup_command.config.config_file = str(keys)
+
+        setup_command._save_config({"ipinfo_token": "secret"})
+
+        assert keys.stat().st_mode & 0o777 == 0o600
+        assert json.loads(keys.read_text()) == {"ipinfo_token": "secret"}
 
 
 class TestLookupCommand:

@@ -1,9 +1,12 @@
+import io
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
 from rich.console import Console
 
 from argus_cli.core.config import Config
-from argus_cli.services.database import DatabaseManager
+from argus_cli.services.database import DatabaseManager, redact_secrets
 
 
 class TestNeedsDownload:
@@ -72,3 +75,52 @@ class TestDownloadIpinfoDatabase:
         result = db_manager.download_ipinfo_database("test_token", str(db_path))
 
         assert result is True
+
+
+class TestSecretRedaction:
+    KEY = "SECRETKEY123"
+
+    def _response(self, url, status, content_type="application/gzip", body=b""):
+        response = requests.Response()
+        response.status_code = status
+        response.reason = "Reason"
+        response.url = url
+        response.headers["content-type"] = content_type
+        response.raw = io.BytesIO(body)
+        return response
+
+    def _offline(self, url):
+        path = url.split("/", 3)[3]
+        raise requests.ConnectionError(f"Max retries exceeded with url: /{path} (Caused by ProxyError())")  # noqa: TRY003
+
+    @pytest.mark.parametrize("failure", ["http_error", "offline", "text_body"])
+    @pytest.mark.parametrize("source", ["maxmind", "ip2proxy", "ipinfo"])
+    def test_download_errors_do_not_print_keys(self, source, failure, tmp_path):
+        output = io.StringIO()
+        config = MagicMock(data_dir=tmp_path, state_file=str(tmp_path / "state.json"))
+        manager = DatabaseManager(config, Console(file=output, width=500))
+        db_path = str(tmp_path / "db")
+
+        def fake_get(url, **kwargs):
+            if failure == "offline":
+                self._offline(url)
+            if failure == "text_body":
+                return self._response(url, 200, "text/plain", f"Bad token {self.KEY}".encode())
+            return self._response(url, 429)
+
+        with patch("argus_cli.services.database.requests.get", side_effect=fake_get) as mock_get:
+            if source == "maxmind":
+                ok = manager.download_maxmind_database(self.KEY, "GeoLite2-City", db_path)
+            elif source == "ip2proxy":
+                ok = manager.download_ip2proxy_database(self.KEY, "PX11LITEBIN", db_path)
+            else:
+                ok = manager.download_ipinfo_database(self.KEY, db_path)
+
+        assert ok is False
+        assert self.KEY in mock_get.call_args.args[0]
+        assert "Error" in output.getvalue()
+        assert self.KEY not in output.getvalue()
+
+    def test_redacts_percent_encoded_secret(self):
+        url = "https://example.com/?token=a%2Fb%2Bc"
+        assert redact_secrets("failed: a/b+c and a%2Fb%2Bc", url) == "failed: *** and ***"

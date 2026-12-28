@@ -1,10 +1,12 @@
 import json
 import os
+import re
 import shutil
 import tarfile
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import requests
 from rich.console import Console
@@ -24,6 +26,16 @@ logger = get_logger()
 
 IP2PROXY_DB_CODE = "PX11LITEBIN"
 IPINFO_EDITION_ID = "ipinfo_lite"
+SECRET_PARAMS = ("license_key", "token")
+
+
+def redact_secrets(text: str, url: str) -> str:
+    """Mask the license key or token carried by a download URL wherever it appears in text."""
+    text = re.sub(rf"\b({'|'.join(SECRET_PARAMS)})=[^&\s'\")]+", r"\1=***", text)
+    for name, value in parse_qsl(urlsplit(url).query):
+        if name in SECRET_PARAMS:
+            text = text.replace(value, "***").replace(quote(value, safe=""), "***")
+    return text
 
 
 class DatabaseManager:
@@ -72,7 +84,7 @@ class DatabaseManager:
             self._extract_maxmind_database(temp_file, db_path)
             self._update_state(edition_id)
         except Exception as e:
-            self.console.print(f"[red]✗ Error:[/red] {e}", style="bold")
+            self.console.print(f"[red]✗ Error:[/red] {redact_secrets(str(e), url)}", style="bold")
             if os.path.exists(temp_file):
                 os.remove(temp_file)
             if os.path.exists(db_path):
@@ -96,7 +108,7 @@ class DatabaseManager:
             self._extract_ip2proxy_database(temp_file, db_path)
             self._update_state(db_code)
         except Exception as e:
-            self.console.print(f"[red]✗ Error:[/red] {e}", style="bold")
+            self.console.print(f"[red]✗ Error:[/red] {redact_secrets(str(e), url)}", style="bold")
             if os.path.exists(temp_file):
                 os.remove(temp_file)
             if os.path.exists(db_path):
@@ -120,7 +132,7 @@ class DatabaseManager:
             shutil.move(temp_file, db_path)
             self._update_state(IPINFO_EDITION_ID)
         except Exception as e:
-            self.console.print(f"[red]✗ Error:[/red] {e}", style="bold")
+            self.console.print(f"[red]✗ Error:[/red] {redact_secrets(str(e), url)}", style="bold")
             if os.path.exists(temp_file):
                 os.remove(temp_file)
             if os.path.exists(db_path):
@@ -150,7 +162,7 @@ class DatabaseManager:
 
                 content_type = r.headers.get("content-type", "")
                 if "text" in content_type.lower() or "html" in content_type.lower():
-                    self.console.print(f"[dim]{r.text}[/dim]")
+                    self.console.print(f"[dim]{redact_secrets(r.text, url)}[/dim]")
                     msg = f"Invalid token or download limit exceeded for {description}. Please check your account."
                     raise requests.exceptions.HTTPError(msg)
 
