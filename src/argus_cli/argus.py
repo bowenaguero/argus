@@ -66,14 +66,14 @@ def lookup(
     ip: Annotated[str | None, typer.Argument(help="IP address to lookup")] = None,
     file: Annotated[Path | None, typer.Option("-f", "--file", help="Extract IPs from file")] = None,
     output_format: Annotated[
-        str,
+        str | None,
         typer.Option(
             "-fmt",
             "--format",
             click_type=click.Choice(["json", "csv"]),
-            help="Output file format",
+            help="Output file format (default: from the -o file extension, otherwise json)",
         ),
-    ] = "json",
+    ] = None,
     exclude_country: Annotated[
         list[str] | None,
         typer.Option(

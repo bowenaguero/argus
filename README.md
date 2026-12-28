@@ -34,8 +34,9 @@ argus lookup -f ips.txt
 # Filter results
 argus lookup -f ips.txt -xc Germany -xa 15169
 
-# Export to JSON/CSV
+# Export to JSON/CSV (format follows the file extension, or set it with -fmt)
 argus lookup -f ips.txt -o results.json
+argus lookup -f ips.txt -o results.csv
 ```
 
 ## Org Database Management
