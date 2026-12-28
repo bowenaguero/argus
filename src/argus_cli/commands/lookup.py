@@ -3,6 +3,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from ..core.config import Config
 from ..services.database import DatabaseManager
@@ -52,6 +53,7 @@ class LookupCommand:
 
         ips = self._collect_ips(ip, file)
         if not ips:
+            self._warn_unreadable_org_databases()
             return None
 
         try:
@@ -59,6 +61,8 @@ class LookupCommand:
         except Exception as e:
             self.console.print(f"[red]✗ Error:[/red] {e}", style="bold")
             raise typer.Exit(1) from e
+
+        self._warn_unreadable_org_databases()
 
         filtered_results = self._filter_results(
             results,
@@ -84,6 +88,13 @@ class LookupCommand:
         self.console.print(f"\n[dim]Processed {len(ips)} IP(s) in {elapsed_time:.2f}s[/dim]")
 
         return sorted_results
+
+    def _warn_unreadable_org_databases(self) -> None:
+        for name in sorted(self.lookup_service.org_lookup.unreadable):
+            self.console.print(
+                f"[yellow]⚠[/yellow] Warning: Org database '{escape(name)}' could not be read. "
+                "Its IPs are not tagged. Import it again with --force."
+            )
 
     @staticmethod
     def _resolve_output_format(output: str, output_format: str | None) -> str:

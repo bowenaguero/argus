@@ -9,6 +9,7 @@ import pytest
 import typer
 
 from argus_cli.commands.org import OrgCommand
+from argus_cli.core.exceptions import FileOperationError, ValidationError
 
 
 @pytest.fixture
@@ -221,3 +222,59 @@ class TestOrgCommandHelpers:
         bad_file = tmp_path / "bad.db"
         bad_file.write_text("not a database")
         assert OrgCommand._get_row_count(bad_file) == -1
+
+
+class TestOrgCommandDatabaseNames:
+    @pytest.mark.parametrize("name", ["../escaped", "a/b", "a\\b", " "])
+    def test_rejects_names_that_are_paths(self, org_command, tmp_path, name):
+        csv_file = tmp_path / "ips.csv"
+        csv_file.write_text("ip,org_id,platform\n8.8.8.8,GOOGLE,gcp\n")
+
+        with pytest.raises(ValidationError, match="Invalid database name"):
+            org_command.import_db(csv_file, name=name, force=False)
+        with pytest.raises(ValidationError, match="Invalid database name"):
+            org_command.export_db(name, output=None)
+        with pytest.raises(ValidationError, match="Invalid database name"):
+            org_command.remove_db(name, force=True)
+
+
+class TestOrgCommandExportOverwrite:
+    def test_refuses_to_replace_an_existing_file(self, org_command, org_dir, tmp_path):
+        _create_org_db(org_dir, "cloud", [("8.8.8.8", "GOOGLE", "gcp")])
+        existing = tmp_path / "cloud.csv"
+        existing.write_text("original")
+
+        with pytest.raises(FileOperationError, match="already exists"):
+            org_command.export_db("cloud", output=existing)
+        assert existing.read_text() == "original"
+
+    def test_force_replaces_an_existing_file(self, org_command, org_dir, tmp_path):
+        _create_org_db(org_dir, "cloud", [("8.8.8.8", "GOOGLE", "gcp")])
+        existing = tmp_path / "cloud.csv"
+        existing.write_text("original")
+
+        org_command.export_db("cloud", output=existing, force=True)
+
+        assert "8.8.8.8,GOOGLE,gcp" in existing.read_text()
+
+
+class TestOrgCommandImportReport:
+    def _import(self, org_command, tmp_path, rows):
+        csv_file = tmp_path / "ips.csv"
+        csv_file.write_text("ip,org_id,platform\n" + "\n".join(rows))
+        org_command.import_db(csv_file, name=None, force=False)
+        return "\n".join(str(c.args[0]) for c in org_command.console.print.call_args_list)
+
+    def test_lists_skipped_rows_with_reasons(self, org_command, tmp_path):
+        output = self._import(org_command, tmp_path, ["10.0.0.1,WEB,aws", "nope,WEB,aws"])
+        assert "row 3: nope: not a valid IP address" in output
+
+    def test_limits_the_list_of_skipped_rows(self, org_command, tmp_path):
+        output = self._import(org_command, tmp_path, ["10.0.0.1,WEB,aws", *[f"bad{i},WEB,aws" for i in range(12)]])
+        assert "bad9" in output
+        assert "bad10" not in output
+        assert "and 2 more" in output
+
+    def test_warns_that_ipv6_is_not_looked_up(self, org_command, tmp_path):
+        output = self._import(org_command, tmp_path, ["2001:db8::1,WEB,aws"])
+        assert "1 IPv6" in output

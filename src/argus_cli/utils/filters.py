@@ -48,10 +48,11 @@ class ResultFilter:
         if self.exclude_not_org_managed and result.get("org_managed") is False:
             return True
 
-        if self.exclude_platforms and result.get("platform") and result["platform"].lower() in self.exclude_platforms:
-            return True
-
-        return bool(self.exclude_org_ids and result.get("org_id") and result["org_id"].lower() in self.exclude_org_ids)
+        return any(
+            (entry.get("platform") or "").lower() in self.exclude_platforms
+            or (entry.get("org_id") or "").lower() in self.exclude_org_ids
+            for entry in [result, *result.get("org_matches", [])]
+        )
 
     def filter_results(self, results: list[dict]) -> list[dict]:
         return [r for r in results if not self.should_exclude(r)]
