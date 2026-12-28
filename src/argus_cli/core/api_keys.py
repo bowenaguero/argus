@@ -20,4 +20,11 @@ API_KEYS = [
         "info": "Get your free IPinfo access token (no credit card required):",
         "link": "https://ipinfo.io/signup",
     },
+    {
+        "key": "greynoise_api_key",
+        "name": "GreyNoise",
+        "prompt": "Enter your GreyNoise API key",
+        "info": "Get your GreyNoise API key (free accounts need a business or student email):",
+        "link": "https://viz.greynoise.io",
+    },
 ]

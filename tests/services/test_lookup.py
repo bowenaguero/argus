@@ -32,7 +32,6 @@ class TestLookupIP:
         }
 
         lookup_service = GeoIPLookup("", "", "", "")
-        lookup_service.has_proxy_db = True
         result = lookup_service.lookup_ip(city_reader, asn_reader, proxy_db, None, "8.8.8.8")
 
         assert result["ip"] == "8.8.8.8"
@@ -92,7 +91,6 @@ class TestLookupIP:
         ipinfo_reader.get.return_value = {"as_domain": "google.com", "asn": "AS15169"}
 
         lookup_service = GeoIPLookup("", "", "", "")
-        lookup_service.has_ipinfo_db = True
         result = lookup_service.lookup_ip(city_reader, asn_reader, None, ipinfo_reader, "8.8.8.8")
 
         assert result["domain"] == "google.com"
@@ -117,7 +115,6 @@ class TestLookupIP:
         ipinfo_reader.get.side_effect = Exception("DB read error")
 
         lookup_service = GeoIPLookup("", "", "", "")
-        lookup_service.has_ipinfo_db = True
         result = lookup_service.lookup_ip(city_reader, asn_reader, None, ipinfo_reader, "8.8.8.8")
 
         assert result["domain"] is None
@@ -153,7 +150,6 @@ class TestPartialRecords:
             "usage_type": "DCH",
         }
         service = GeoIPLookup("", "", "", "")
-        service.has_proxy_db = True
 
         city_reader, asn_reader = self._readers(True, False)
         result = service.lookup_ip(city_reader, asn_reader, proxy_db, None, "5.9.1.1")

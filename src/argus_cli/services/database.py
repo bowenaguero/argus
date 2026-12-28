@@ -5,11 +5,14 @@ import shutil
 import tarfile
 import zipfile
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 
+import maxminddb
 import requests
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -26,6 +29,10 @@ logger = get_logger()
 
 IP2PROXY_DB_CODE = "PX11LITEBIN"
 IPINFO_EDITION_ID = "ipinfo_lite"
+GREYNOISE_EDITION_ID = "greynoise_psychic"
+GREYNOISE_REFRESH_HOURS = 168  # free plans allow two downloads a week
+GREYNOISE_URL = "https://api.greynoise.io/v1/psychic/snapshots"
+GREYNOISE_WINDOWS = (30, 7)  # days; plans without 30 days of history still allow 7
 SECRET_PARAMS = ("license_key", "token")
 
 
@@ -56,14 +63,14 @@ class DatabaseManager:
         with open(self.config.state_file, "w") as f:
             json.dump(state, f, indent=2)
 
-    def needs_download(self, edition_id: str) -> bool:
+    def needs_download(self, edition_id: str, hours: int = 24) -> bool:
         state = self.load_state()
         last_download = state.get(edition_id)
         if not last_download:
             return True
         try:
             last_dt = datetime.fromisoformat(last_download)
-            stale = datetime.now() - last_dt > timedelta(hours=24)
+            stale = datetime.now() - last_dt > timedelta(hours=hours)
         except Exception:
             return True
         else:
@@ -143,7 +150,49 @@ class DatabaseManager:
             self.console.print("[green]✓[/green] IPinfo Lite database downloaded successfully")
             return True
 
-    def _download_file(self, url: str, temp_file: str, description: str) -> None:
+    def download_greynoise_database(self, api_key: str, db_path: str) -> bool:
+        if os.path.exists(db_path) and not self.needs_download(GREYNOISE_EDITION_ID, hours=GREYNOISE_REFRESH_HOURS):
+            return True
+
+        logger.debug("Downloading GreyNoise Psychic database")
+        temp_file = str(self.config.data_dir / "temp_greynoise.mmdb")
+
+        try:
+            self._download_greynoise_snapshot(api_key, temp_file)
+            maxminddb.open_database(temp_file).close()
+            shutil.move(temp_file, db_path)
+            self._update_state(GREYNOISE_EDITION_ID)
+        except Exception as e:
+            self.console.print(f"[red]✗ Error:[/red] {escape(str(e).replace(api_key, '***'))}", style="bold")
+            if "feature not allowed" in str(e):
+                self.console.print(
+                    "[yellow]i[/yellow] This GreyNoise account has no access to Psychic downloads. "
+                    "Free accounts need a business or student email."
+                )
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
+            if os.path.exists(db_path):
+                self.console.print("[yellow]Continuing with existing database...[/yellow]")
+                return True
+            return False
+        else:
+            self.console.print("[green]✓[/green] GreyNoise Psychic database downloaded successfully")
+            return True
+
+    def _download_greynoise_snapshot(self, api_key: str, temp_file: str) -> None:
+        for days in GREYNOISE_WINDOWS:
+            body = {"model": "2", "days": days, "format": "mmdb"}
+            try:
+                self._download_file(GREYNOISE_URL, temp_file, f"GreyNoise ({days} days)", {"key": api_key}, body)
+            except requests.exceptions.HTTPError as e:
+                if "lookback" not in str(e) or days == GREYNOISE_WINDOWS[-1]:
+                    raise
+            else:
+                return
+
+    def _download_file(
+        self, url: str, temp_file: str, description: str, headers: dict | None = None, body: dict | None = None
+    ) -> None:
         with Progress(
             SpinnerColumn(),
             TextColumn("[bold blue]{task.description}"),
@@ -154,11 +203,12 @@ class DatabaseManager:
         ) as progress:
             task = progress.add_task(f"Downloading {description}", total=None)
 
-            with requests.get(url, stream=True, timeout=60) as r:
-                if r.status_code in [401, 403]:
-                    msg = f"{r.status_code} {r.reason}: Invalid or expired download token"
+            send = partial(requests.post, json=body) if body else requests.get
+            with send(url, stream=True, timeout=60, headers=headers) as r:
+                if r.status_code >= 400:
+                    reason = "Invalid or expired download token. " if r.status_code in [401, 403] and not body else ""
+                    msg = f"{r.status_code} {r.reason}: {reason}{r.text[:500]}"
                     raise requests.exceptions.HTTPError(msg)
-                r.raise_for_status()
 
                 content_type = r.headers.get("content-type", "")
                 if "text" in content_type.lower() or "html" in content_type.lower():
@@ -166,7 +216,7 @@ class DatabaseManager:
                     msg = f"Invalid token or download limit exceeded for {description}. Please check your account."
                     raise requests.exceptions.HTTPError(msg)
 
-                total_size = int(r.headers.get("content-length", 0))
+                total_size = int(r.headers.get("content-length", 0)) or None
                 progress.update(task, total=total_size)
 
                 with open(temp_file, "wb") as f:
@@ -234,6 +284,9 @@ class DatabaseManager:
             ):
                 raise DatabaseError("Required MaxMind databases are unavailable")  # noqa: TRY003
 
+        self._ensure_optional_databases()
+
+    def _ensure_optional_databases(self) -> None:
         ip2proxy_token = self.config.get_license_key("ip2proxy_token")
         if ip2proxy_token:
             self.download_ip2proxy_database(ip2proxy_token, IP2PROXY_DB_CODE, self.config.db_proxy)
@@ -249,6 +302,12 @@ class DatabaseManager:
             self.console.print(
                 "[yellow]i[/yellow] IPinfo database not configured. Domain enrichment will be unavailable."
             )
+
+        greynoise_key = self.config.get_license_key("greynoise_api_key")
+        if greynoise_key:
+            self.download_greynoise_database(greynoise_key, self.config.db_greynoise)
+        elif not os.path.exists(self.config.db_greynoise):
+            self.console.print("[yellow]i[/yellow] GreyNoise not configured. Threat intelligence will be unavailable.")
 
         org_dir = os.path.join(self.config.data_dir, "org")
         if not os.path.exists(org_dir) or not any(Path(org_dir).glob("*.db")):

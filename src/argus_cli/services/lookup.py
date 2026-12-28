@@ -1,3 +1,4 @@
+import ipaddress
 import os
 from dataclasses import dataclass
 
@@ -24,22 +25,28 @@ class DataSourceCapabilities:
     has_proxy: bool
     has_org: bool
     has_ipinfo: bool = False
+    has_greynoise: bool = False
 
 
 class GeoIPLookup:
     def __init__(
-        self, city_db_path: str, asn_db_path: str, proxy_db_path: str, org_db_dir: str, ipinfo_db_path: str = ""
+        self,
+        city_db_path: str,
+        asn_db_path: str,
+        proxy_db_path: str,
+        org_db_dir: str,
+        ipinfo_db_path: str = "",
+        greynoise_db_path: str = "",
     ):
         self.city_db_path = city_db_path
         self.asn_db_path = asn_db_path
         self.proxy_db_path = proxy_db_path
         self.org_db_dir = org_db_dir
         self.ipinfo_db_path = ipinfo_db_path
-        self.has_proxy_db = os.path.exists(proxy_db_path)
-        self.has_ipinfo_db = bool(ipinfo_db_path) and os.path.exists(ipinfo_db_path)
+        self.greynoise_db_path = greynoise_db_path
         self.org_lookup = OrgLookup(org_db_dir)
 
-    def lookup_ip(self, city_reader, asn_reader, proxy_db, ipinfo_reader, ip: str) -> dict:
+    def lookup_ip(self, city_reader, asn_reader, proxy_db, ipinfo_reader, ip: str, greynoise_reader=None) -> dict:
         logger.debug(f"Looking up IP: {ip}")
         try:
             city_resp = self._find_record(city_reader.city, ip)
@@ -62,6 +69,9 @@ class GeoIPLookup:
             "org_managed": False,
             "org_id": None,
             "platform": None,
+            "greynoise_seen": None,
+            "greynoise_classification": None,
+            "greynoise_3wh": None,
             "org_matches": [],
             "error": None,
         }
@@ -77,11 +87,14 @@ class GeoIPLookup:
             result["asn"] = asn_resp.autonomous_system_number or None
             result["asn_org"] = asn_resp.autonomous_system_organization or None
 
-        if proxy_db and self.has_proxy_db:
+        if proxy_db:
             self._enrich_proxy(result, proxy_db, ip)
 
-        if ipinfo_reader and self.has_ipinfo_db:
+        if ipinfo_reader:
             self._enrich_ipinfo(result, ipinfo_reader, ip)
+
+        if greynoise_reader:
+            self._enrich_greynoise(result, greynoise_reader, ip)
 
         self._enrich_org(result, ip)
 
@@ -100,7 +113,10 @@ class GeoIPLookup:
 
     @staticmethod
     def _has_enrichment(result: dict) -> bool:
-        return any(result.get(field) for field in ("org_managed", "domain", "proxy_type", "isp", "usage_type"))
+        return any(
+            result.get(field)
+            for field in ("org_managed", "domain", "proxy_type", "isp", "usage_type", "greynoise_seen")
+        )
 
     def _enrich_org(self, result: dict, ip: str) -> None:
         if not self.org_lookup.has_org_dbs:
@@ -124,6 +140,26 @@ class GeoIPLookup:
         except Exception:
             logger.debug(f"IPinfo lookup failed for {ip}")
 
+    def _enrich_greynoise(self, result: dict, greynoise_reader: maxminddb.Reader, ip: str) -> None:
+        if ipaddress.ip_address(ip).version != 4:  # GreyNoise only covers IPv4
+            return
+        record = greynoise_reader.get(ip)
+        if not isinstance(record, dict) or not record.get("seen", True):
+            result["greynoise_seen"] = False
+            return
+        result["greynoise_seen"] = True
+        result["greynoise_classification"] = record.get("classification") or "unknown"
+        result["greynoise_3wh"] = record.get("handshake_complete")
+
+    def _open_greynoise(self) -> maxminddb.Reader | None:
+        if not self.greynoise_db_path or not os.path.exists(self.greynoise_db_path):
+            return None
+        try:
+            return maxminddb.open_database(self.greynoise_db_path)
+        except (OSError, maxminddb.InvalidDatabaseError) as e:
+            logger.warning(f"GreyNoise results are unavailable: {e}")
+            return None
+
     def lookup_ips(self, ips: list[str]) -> tuple[list[dict], DataSourceCapabilities]:
         logger.debug(f"Starting batch lookup for {len(ips)} IP(s)")
         results = []
@@ -132,19 +168,24 @@ class GeoIPLookup:
 
         self.org_lookup.load_databases()
 
+        # Re-check file existence here rather than relying on the cached __init__ values —
+        # optional DBs may have been downloaded by ensure_databases() after init.
         proxy_db = None
-        if self.has_proxy_db:
+        if self.proxy_db_path and os.path.exists(self.proxy_db_path):
             proxy_db = IP2Proxy.IP2Proxy()
             proxy_db.open(self.proxy_db_path)
 
         ipinfo_reader = None
-        if self.has_ipinfo_db:
+        if self.ipinfo_db_path and os.path.exists(self.ipinfo_db_path):
             ipinfo_reader = maxminddb.open_database(self.ipinfo_db_path)
 
+        greynoise_reader = self._open_greynoise()
+
         capabilities = DataSourceCapabilities(
-            has_proxy=self.has_proxy_db,
+            has_proxy=proxy_db is not None,
             has_org=self.org_lookup.has_org_dbs,
-            has_ipinfo=self.has_ipinfo_db,
+            has_ipinfo=ipinfo_reader is not None,
+            has_greynoise=greynoise_reader is not None,
         )
 
         try:
@@ -164,18 +205,22 @@ class GeoIPLookup:
                         task = progress.add_task("lookup", total=len(ips), current_ip="")
                         for ip in ips:
                             progress.update(task, current_ip=ip)
-                            result = self.lookup_ip(city_reader, asn_reader, proxy_db, ipinfo_reader, ip)
+                            result = self.lookup_ip(
+                                city_reader, asn_reader, proxy_db, ipinfo_reader, ip, greynoise_reader
+                            )
                             results.append(result)
                             progress.advance(task)
                 else:
                     for ip in ips:
-                        result = self.lookup_ip(city_reader, asn_reader, proxy_db, ipinfo_reader, ip)
+                        result = self.lookup_ip(city_reader, asn_reader, proxy_db, ipinfo_reader, ip, greynoise_reader)
                         results.append(result)
         finally:
             if proxy_db:
                 proxy_db.close()
             if ipinfo_reader:
                 ipinfo_reader.close()
+            if greynoise_reader:
+                greynoise_reader.close()
             self.org_lookup.close()
 
         return results, capabilities
