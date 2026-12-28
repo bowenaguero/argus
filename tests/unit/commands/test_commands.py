@@ -8,6 +8,8 @@ import pytest
 from argus_cli.commands.lookup import LookupCommand
 from argus_cli.commands.setup import SetupCommand
 from argus_cli.services.lookup import DataSourceCapabilities
+from argus_cli.services.org_import import OrgImporter
+from argus_cli.services.org_lookup import OrgLookup
 
 
 class TestSetupCommand:
@@ -162,7 +164,9 @@ class TestLookupCommand:
             ips = lookup_command._collect_ips(cidr, None)
 
             assert ips == expanded_ips
-            mock_parser.expand_cidr.assert_called_once_with(cidr)
+            mock_parser.expand_cidr.assert_called_once_with(
+                cidr, keep_private=lookup_command.lookup_service.org_lookup.is_managed
+            )
 
     def test_collect_ips_from_file(self, lookup_command):
         """Test collecting IPs from file."""
@@ -177,7 +181,21 @@ class TestLookupCommand:
 
             assert ips == extracted_ips
             mock_parser.read_file_content.assert_called_once_with(str(file_path))
-            mock_parser.extract_ips.assert_called_once_with("8.8.8.8 1.1.1.1")
+            mock_parser.extract_ips.assert_called_once_with(
+                "8.8.8.8 1.1.1.1", keep_private=lookup_command.lookup_service.org_lookup.is_managed
+            )
+
+    def test_collect_ips_keeps_private_ips_in_org_database(self, lookup_command, tmp_path):
+        """Private IPs are kept from files and CIDR blocks only when an org database lists them."""
+        source = tmp_path / "org.csv"
+        source.write_text("ip,org_id,platform\n10.0.0.1,org-1,aws\n")
+        OrgImporter(str(tmp_path / "org")).import_file(source, "cloud")
+        lookup_command.lookup_service.org_lookup = OrgLookup(str(tmp_path / "org"))
+        ip_file = tmp_path / "ips.txt"
+        ip_file.write_text("10.0.0.1 10.0.0.2 8.8.8.8")
+
+        assert lookup_command._collect_ips(None, ip_file) == ["10.0.0.1", "8.8.8.8"]
+        assert lookup_command._collect_ips("10.0.0.0/29", None) == ["10.0.0.1"]
 
     def test_filter_results(self, lookup_command):
         """Test result filtering."""

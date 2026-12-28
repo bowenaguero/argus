@@ -1,5 +1,6 @@
 import ipaddress
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import openpyxl
@@ -9,8 +10,10 @@ from ..core.exceptions import FileOperationError
 
 
 class FileParser:
+    """Collects IPs from text. Non-public IPs are dropped unless `keep_private` accepts them."""
+
     @staticmethod
-    def expand_cidr(cidr: str) -> list[str]:
+    def expand_cidr(cidr: str, keep_private: Callable[[str], bool] | None = None) -> list[str]:
         try:
             network = ipaddress.ip_network(cidr, strict=False)
         except ValueError as e:
@@ -21,18 +24,18 @@ class FileParser:
             msg = f"CIDR block {cidr} too large (max 1024 IPs)"
             raise ValueError(msg)
 
-        return [str(ip) for ip in network.hosts() if ipaddress.ip_address(ip).is_global]
+        return [str(ip) for ip in network.hosts() if ip.is_global or (keep_private and keep_private(str(ip)))]
 
     @staticmethod
-    def extract_ips(text: str) -> list[str]:
+    def extract_ips(text: str, keep_private: Callable[[str], bool] | None = None) -> list[str]:
         ips = set()
-        for match in re.finditer(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text):
+        for candidate in set(re.findall(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text)):
             try:
-                ip_obj = ipaddress.ip_address(match.group())
-                if ip_obj.is_global:
-                    ips.add(match.group())
+                ip_obj = ipaddress.ip_address(candidate)
             except ValueError:
                 continue
+            if ip_obj.is_global or (keep_private and keep_private(candidate)):
+                ips.add(candidate)
         return sorted(ips)
 
     @staticmethod
