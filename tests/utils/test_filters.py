@@ -105,3 +105,22 @@ class TestResultFilter:
         ]
         filtered = result_filter.filter_results(results)
         assert len(filtered) == 1
+
+
+class TestFilterOrgMatches:
+    RESULT = {  # noqa: RUF012
+        "ip": "10.0.0.1",
+        "org_managed": True,
+        "org_id": "WEB",
+        "platform": "aws",
+        "org_matches": [
+            {"database": "cloud", "org_id": "WEB", "platform": "aws"},
+            {"database": "office", "org_id": "DB", "platform": "on-prem"},
+        ],
+    }
+
+    def test_org_id_filter_checks_every_match(self):
+        assert ResultFilter(exclude_org_ids=["db"]).filter_results([self.RESULT]) == []
+
+    def test_platform_filter_checks_every_match(self):
+        assert ResultFilter(exclude_platforms=["ON-PREM"]).filter_results([self.RESULT]) == []

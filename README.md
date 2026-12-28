@@ -62,6 +62,10 @@ ip,org_id,platform
 ]
 ```
 
+Header names can use any letter case. Argus lists the rows it skips and why, such as an invalid IP, a blank value or a duplicate.
+
+If several databases list the same IP, results show every match with its database name. The first database by name sets `org_id` and `platform`, and `org_matches` in JSON and CSV output holds them all.
+
 ### Commands
 
 ```bash
@@ -80,6 +84,9 @@ argus org list
 # Export a database to CSV (for sharing)
 argus org export my_cloud
 argus org export my_cloud -o shared_ips.csv
+
+# Overwrite an existing CSV file
+argus org export my_cloud --force
 
 # Remove an org database
 argus org remove my_cloud
