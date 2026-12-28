@@ -72,6 +72,7 @@ class GeoIPLookup:
             "greynoise_seen": None,
             "greynoise_classification": None,
             "greynoise_3wh": None,
+            "org_matches": [],
             "error": None,
         }
 
@@ -122,9 +123,7 @@ class GeoIPLookup:
             return
         org_result = self.org_lookup.lookup_ip(ip)
         if org_result:
-            result["org_managed"] = org_result["org_managed"]
-            result["org_id"] = org_result["org_id"]
-            result["platform"] = org_result["platform"]
+            result.update(org_result)
 
     def _enrich_proxy(self, result: dict, proxy_db, ip: str) -> None:
         proxy_record = proxy_db.get_all(ip)

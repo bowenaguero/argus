@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -45,9 +46,7 @@ class ResultFormatter:
         lines = []
 
         if result.get("org_managed"):
-            org_text = f"✓ {result.get('org_id', 'Unknown')}"
-            if result.get("platform"):
-                org_text += f" ({result['platform']})"
+            org_text = f"✓ {self._describe_org(result)}"
             lines.append(Text("Org Managed: ", style="bright_green") + Text(org_text, style="bright_cyan"))
 
         location_parts = [p for p in [result.get("city"), result.get("country")] if p]
@@ -137,12 +136,20 @@ class ResultFormatter:
         if not result.get("org_managed"):
             return "-"
 
-        parts = ["✓"]
-        if result.get("org_id"):
-            parts.append(result["org_id"])
-        if result.get("platform"):
-            parts.append(f"({result['platform']})")
-        return " ".join(parts)
+        return f"✓ {escape(self._describe_org(result))}".rstrip()
+
+    @classmethod
+    def _describe_org(cls, result: dict) -> str:
+        """Describe the org entry, naming the databases only when they disagree."""
+        matches = result.get("org_matches") or []
+        if len({cls._org_label(match) for match in matches}) > 1:
+            return ", ".join(f"{cls._org_label(match)} in {match['database']}" for match in matches)
+        return cls._org_label(result)
+
+    @staticmethod
+    def _org_label(entry: dict) -> str:
+        platform = f"({entry['platform']})" if entry.get("platform") else ""
+        return " ".join(part for part in (entry.get("org_id"), platform) if part)
 
     def _format_proxy_cell(self, result: dict) -> str:
         parts = []
@@ -205,16 +212,23 @@ class ResultFormatter:
         if show_proxy:
             fieldnames.extend(["isp", "usage_type"])
         fieldnames.extend(["asn", "asn_org", "error"])
+        if show_org:
+            fieldnames.append("org_matches")
 
         output = io.StringIO()
         writer = csv.writer(output, quoting=csv.QUOTE_ALL)
         writer.writerow(fieldnames)
 
         for result in results:
-            row = [str(result.get(field, "") or "") for field in fieldnames]
+            values = {**result, "org_matches": self._join_org_matches(result)}
+            row = [str(values.get(field, "") or "") for field in fieldnames]
             writer.writerow(row)
 
         return output.getvalue().rstrip("\r\n")
+
+    @classmethod
+    def _join_org_matches(cls, result: dict) -> str:
+        return "; ".join(f"{match['database']}: {cls._org_label(match)}" for match in result.get("org_matches") or [])
 
     def write_to_file(
         self,

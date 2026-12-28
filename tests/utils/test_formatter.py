@@ -4,6 +4,7 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
+from rich.console import Console
 from rich.table import Table
 
 from argus_cli.services.lookup import DataSourceCapabilities
@@ -402,3 +403,41 @@ class TestResultFormatter:
         csv_output = formatter.format_csv(results, caps)
         header = csv_output.split("\r\n")[0]
         assert "domain" not in header
+
+
+class TestOrgMatches:
+    MATCHES = (
+        {"database": "cloud", "org_id": "WEB", "platform": "aws"},
+        {"database": "office", "org_id": "DB", "platform": "on-prem"},
+    )
+
+    def _result(self, *matches):
+        first = matches[0]
+        return {
+            "ip": "10.0.0.1",
+            "org_managed": True,
+            "org_id": first["org_id"],
+            "platform": first["platform"],
+            "org_matches": list(matches),
+        }
+
+    def test_table_prints_brackets_literally(self):
+        console = Console(width=120)
+        result = self._result({"database": "cloud", "org_id": "[prod] web", "platform": "[red]"})
+        with console.capture() as capture:
+            console.print(ResultFormatter(console).format_table([result, result]))
+        assert "[prod] web ([red])" in capture.get()
+
+    def test_table_names_databases_that_disagree(self):
+        cell = ResultFormatter(Console())._format_org_cell(self._result(*self.MATCHES))
+        assert cell == "✓ WEB (aws) in cloud, DB (on-prem) in office"
+
+    def test_table_omits_database_names_when_they_agree(self):
+        same = [{**self.MATCHES[0], "database": name} for name in ("cloud", "office")]
+        assert ResultFormatter(Console())._format_org_cell(self._result(*same)) == "✓ WEB (aws)"
+
+    def test_csv_lists_every_match(self):
+        output = ResultFormatter(Console()).format_csv([self._result(*self.MATCHES)])
+        header, row = output.splitlines()
+        assert header.endswith('"org_matches"')
+        assert row.endswith('"cloud: WEB (aws); office: DB (on-prem)"')

@@ -1,9 +1,12 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
 import click
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from . import __version__
 from .commands.lookup import LookupCommand
@@ -23,6 +26,22 @@ app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
 )
+
+
+@contextmanager
+def _report_errors(action: str) -> Iterator[None]:
+    """Print expected errors as one line, and keep tracebacks for the log file and --verbose."""
+    try:
+        yield
+    except (typer.Exit, typer.Abort):
+        raise
+    except ArgusError as e:
+        logger.logger.info(f"Error {action}", exc_info=True)
+        console.print(f"[red]✗ Error:[/red] {escape(str(e))}")
+        raise typer.Exit(1) from None
+    except Exception:
+        logger.exception(f"Unexpected error {action}")
+        raise typer.Exit(1) from None
 
 
 def _version_callback(value: bool) -> None:
@@ -50,15 +69,9 @@ def main(
 @app.command(help="Initial setup for Argus CLI (run this first)")
 def setup():
     """Configure API keys for Argus CLI."""
-    try:
+    with _report_errors("during setup"):
         setup_cmd = SetupCommand(console)
         setup_cmd.execute()
-    except ArgusError as e:
-        logger.exception("Error during setup")
-        raise typer.Exit(1) from e
-    except Exception as e:
-        logger.exception("Unexpected error during setup")
-        raise typer.Exit(1) from e
 
 
 @app.command(help="Lookup an IP address")
@@ -146,7 +159,7 @@ def lookup(
     ] = None,
 ):
     """Perform IP lookup with optional filtering and output options."""
-    try:
+    with _report_errors("during lookup"):
         # Validate parameters
         if ip:
             ParameterValidator.validate_ip(ip)
@@ -181,13 +194,6 @@ def lookup(
             sort_by=sort_by,
         )
 
-    except ArgusError:
-        logger.exception("Error during lookup")
-        raise typer.Exit(code=1) from None
-    except Exception:
-        logger.exception("Unexpected error during lookup")
-        raise typer.Exit(code=1) from None
-
 
 org_app = typer.Typer(help="Manage org IP databases", no_args_is_help=True)
 app.add_typer(org_app, name="org")
@@ -200,27 +206,18 @@ def org_import(
     force: Annotated[bool, typer.Option("--force", help="Overwrite existing database")] = False,
 ):
     """Import org IPs from a CSV or JSON file."""
-    try:
+    with _report_errors("during org import"):
         ParameterValidator.validate_file_path(file)
         org_cmd = OrgCommand(console)
         org_cmd.import_db(file, name, force)
-    except ArgusError:
-        logger.exception("Error during org import")
-        raise typer.Exit(code=1) from None
-    except Exception:
-        logger.exception("Unexpected error during org import")
-        raise typer.Exit(code=1) from None
 
 
 @org_app.command(name="list", help="List org databases")
 def org_list():
     """Show all org databases with row counts."""
-    try:
+    with _report_errors("listing org databases"):
         org_cmd = OrgCommand(console)
         org_cmd.list_dbs()
-    except Exception:
-        logger.exception("Unexpected error listing org databases")
-        raise typer.Exit(code=1) from None
 
 
 @org_app.command(name="export", help="Export an org database to CSV")
@@ -229,17 +226,12 @@ def org_export(
     output: Annotated[
         Path | None, typer.Option("-o", "--output", help="Output file path (default: <name>.csv)")
     ] = None,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file")] = False,
 ):
     """Export an org database to a CSV file."""
-    try:
+    with _report_errors("exporting org database"):
         org_cmd = OrgCommand(console)
-        org_cmd.export_db(name, output)
-    except ArgusError:
-        logger.exception("Error exporting org database")
-        raise typer.Exit(code=1) from None
-    except Exception:
-        logger.exception("Unexpected error exporting org database")
-        raise typer.Exit(code=1) from None
+        org_cmd.export_db(name, output, force)
 
 
 @org_app.command(name="remove", help="Remove an org database")
@@ -248,15 +240,9 @@ def org_remove(
     force: Annotated[bool, typer.Option("--force", help="Skip confirmation prompt")] = False,
 ):
     """Remove an org database."""
-    try:
+    with _report_errors("removing org database"):
         org_cmd = OrgCommand(console)
         org_cmd.remove_db(name, force)
-    except ArgusError:
-        logger.exception("Error removing org database")
-        raise typer.Exit(code=1) from None
-    except Exception:
-        logger.exception("Unexpected error removing org database")
-        raise typer.Exit(code=1) from None
 
 
 if __name__ == "__main__":

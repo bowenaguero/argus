@@ -87,8 +87,10 @@ class TestOrgImporterCSV:
         result = importer.import_file(f, "mixed")
         assert result.imported == 2
         assert result.skipped == 2
-        assert "not_an_ip" in result.skipped_ips
-        assert "999.999.999.999" in result.skipped_ips
+        assert [(r.position, r.ip) for r in result.skipped_rows] == [
+            ("row 3", "not_an_ip"),
+            ("row 4", "999.999.999.999"),
+        ]
 
     def test_import_csv_extra_columns_ignored(self, importer, tmp_path):
         f = tmp_path / "extra.csv"
@@ -165,3 +167,102 @@ class TestOrgImporterUnsupportedFormat:
 
         with pytest.raises(ValidationError, match="Unsupported file format"):
             importer.import_file(f, "data")
+
+
+def _read_rows(org_dir, name):
+    conn = sqlite3.connect(str(org_dir / f"{name}.db"))
+    rows = conn.execute("SELECT ip, org_id, platform FROM data ORDER BY ip").fetchall()
+    conn.close()
+    return rows
+
+
+class TestOrgImporterFileVariants:
+    def test_accepts_excel_utf8_csv(self, importer, org_dir, tmp_path):
+        f = tmp_path / "excel.csv"
+        f.write_text("ip,org_id,platform\n10.0.0.1,WEB,aws\n", encoding="utf-8-sig")
+        importer.import_file(f, "excel")
+        assert _read_rows(org_dir, "excel") == [("10.0.0.1", "WEB", "aws")]
+
+    def test_accepts_any_header_case_and_padding(self, importer, org_dir, tmp_path):
+        f = tmp_path / "caps.csv"
+        f.write_text("IP, Org_ID ,PLATFORM\n10.0.0.1,WEB,aws\n")
+        importer.import_file(f, "caps")
+        assert _read_rows(org_dir, "caps") == [("10.0.0.1", "WEB", "aws")]
+
+    def test_accepts_any_json_key_case(self, importer, org_dir, tmp_path):
+        f = tmp_path / "caps.json"
+        f.write_text(json.dumps([{"IP": "10.0.0.1", "Org_ID": "WEB", "Platform": "aws"}]))
+        importer.import_file(f, "caps")
+        assert _read_rows(org_dir, "caps") == [("10.0.0.1", "WEB", "aws")]
+
+    def test_reports_undecodable_csv(self, importer, tmp_path):
+        f = tmp_path / "latin.csv"
+        f.write_bytes(b"ip,org_id,platform\n10.0.0.1,caf\xe9,aws\n")
+        with pytest.raises(FileOperationError, match="Error reading CSV"):
+            importer.import_file(f, "latin")
+
+
+class TestOrgImporterSkippedRows:
+    def test_skips_csv_row_with_missing_column(self, importer, org_dir, tmp_path):
+        f = tmp_path / "short.csv"
+        f.write_text("ip,org_id,platform\n10.0.0.1,WEB\n10.0.0.2,WEB,aws\n")
+        result = importer.import_file(f, "short")
+        assert _read_rows(org_dir, "short") == [("10.0.0.2", "WEB", "aws")]
+        assert result.skipped_rows[0].reason == "missing platform"
+
+    def test_skips_json_null(self, importer, org_dir, tmp_path):
+        f = tmp_path / "null.json"
+        f.write_text(
+            json.dumps([
+                {"ip": "10.0.0.1", "org_id": None, "platform": "aws"},
+                {"ip": "10.0.0.2", "org_id": 0, "platform": "aws"},
+            ])
+        )
+        result = importer.import_file(f, "null")
+        assert _read_rows(org_dir, "null") == [("10.0.0.2", "0", "aws")]
+        assert (result.skipped_rows[0].position, result.skipped_rows[0].reason) == ("entry 1", "missing org_id")
+
+    def test_skips_json_entry_that_is_not_an_object(self, importer, tmp_path):
+        f = tmp_path / "mixed.json"
+        f.write_text(json.dumps([{"ip": "10.0.0.1", "org_id": "WEB", "platform": "aws"}, "oops"]))
+        result = importer.import_file(f, "mixed")
+        assert result.imported == 1
+        assert result.skipped_rows[0].reason == "not an object"
+
+    def test_reports_duplicates_and_keeps_the_first(self, importer, org_dir, tmp_path):
+        f = tmp_path / "dup.csv"
+        f.write_text("ip,org_id,platform\n10.0.0.1,WEB,aws\n10.0.0.1,DB,azure\n10.0.0.1,WEB,aws\n")
+        result = importer.import_file(f, "dup")
+        assert result.imported == 1
+        assert _read_rows(org_dir, "dup") == [("10.0.0.1", "WEB", "aws")]
+        assert [r.reason for r in result.skipped_rows] == ["conflicts with row 2, which was kept", "duplicate of row 2"]
+
+    def test_error_explains_why_no_row_was_valid(self, importer, tmp_path):
+        f = tmp_path / "none.csv"
+        f.write_text("ip,org_id,platform\nnope,WEB,aws\n")
+        with pytest.raises(ValidationError, match=r"No valid rows found\. First problem: row 2: nope: not a valid IP"):
+            importer.import_file(f, "none")
+
+    def test_counts_ipv6_addresses(self, importer, org_dir, tmp_path):
+        f = tmp_path / "v6.csv"
+        f.write_text("ip,org_id,platform\n2001:DB8:0:0::1,WEB,aws\n10.0.0.1,WEB,aws\n")
+        assert importer.import_file(f, "v6").ipv6 == 1
+        assert ("2001:db8::1", "WEB", "aws") in _read_rows(org_dir, "v6")
+
+
+class TestOrgImporterStorage:
+    def test_failed_force_import_keeps_the_old_database(self, importer, csv_file, org_dir, tmp_path):
+        importer.import_file(csv_file, "test_org")
+        bad = tmp_path / "bad.json"
+        bad.write_text('[{"ip": "10.0.0.1", "org_id": "\\ud800", "platform": "aws"}]')
+
+        with pytest.raises(FileOperationError, match="Error creating database"):
+            importer.import_file(bad, "test_org", force=True)
+
+        assert len(_read_rows(org_dir, "test_org")) == 2
+        assert [p.name for p in org_dir.iterdir()] == ["test_org.db"]
+
+    def test_database_is_readable_by_owner_only(self, importer, csv_file, org_dir):
+        importer.import_file(csv_file, "test_org")
+        assert (org_dir / "test_org.db").stat().st_mode & 0o777 == 0o600
+        assert org_dir.stat().st_mode & 0o777 == 0o700
