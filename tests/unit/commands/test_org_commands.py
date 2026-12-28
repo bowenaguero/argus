@@ -160,7 +160,7 @@ class TestOrgCommandExport:
 
         call_str = str(org_command.console.print.call_args_list)
         assert "Exported" in call_str
-        assert "1 IPs" in call_str
+        assert "1 entries" in call_str
 
 
 class TestOrgCommandRemove:
@@ -268,6 +268,10 @@ class TestOrgCommandImportReport:
     def test_lists_skipped_rows_with_reasons(self, org_command, tmp_path):
         output = self._import(org_command, tmp_path, ["10.0.0.1,WEB,aws", "nope,WEB,aws"])
         assert "row 3: nope: not a valid IP address" in output
+
+    def test_counts_ranges(self, org_command, tmp_path):
+        output = self._import(org_command, tmp_path, ["10.0.0.1,WEB,aws", "10.20.0.0/16,CORP,vpc"])
+        assert "1 IPs, 1 ranges" in output
 
     def test_limits_the_list_of_skipped_rows(self, org_command, tmp_path):
         output = self._import(org_command, tmp_path, ["10.0.0.1,WEB,aws", *[f"bad{i},WEB,aws" for i in range(12)]])

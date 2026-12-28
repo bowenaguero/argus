@@ -240,7 +240,10 @@ class TestOrgImporterSkippedRows:
     def test_error_explains_why_no_row_was_valid(self, importer, tmp_path):
         f = tmp_path / "none.csv"
         f.write_text("ip,org_id,platform\nnope,WEB,aws\n")
-        with pytest.raises(ValidationError, match=r"No valid rows found\. First problem: row 2: nope: not a valid IP"):
+        with pytest.raises(
+            ValidationError,
+            match=r"No valid rows found\. First problem: row 2: nope: not a valid IP address or CIDR range",
+        ):
             importer.import_file(f, "none")
 
     def test_counts_ipv6_addresses(self, importer, org_dir, tmp_path):
@@ -266,3 +269,32 @@ class TestOrgImporterStorage:
         importer.import_file(csv_file, "test_org")
         assert (org_dir / "test_org.db").stat().st_mode & 0o777 == 0o600
         assert org_dir.stat().st_mode & 0o777 == 0o700
+
+
+class TestOrgImporterRanges:
+    def _import(self, importer, tmp_path, *entries):
+        f = tmp_path / "ranges.csv"
+        f.write_text("ip,org_id,platform\n" + "".join(f"{entry},CORP,vpc\n" for entry in entries))
+        return importer.import_file(f, "ranges")
+
+    def test_imports_ranges(self, importer, org_dir, tmp_path):
+        result = self._import(importer, tmp_path, "10.20.0.0/16", "10.0.0.1")
+        assert (result.imported, result.ranges) == (2, 1)
+        assert [row[0] for row in _read_rows(org_dir, "ranges")] == ["10.0.0.1", "10.20.0.0/16"]
+
+    def test_stores_a_single_address_range_as_an_ip(self, importer, org_dir, tmp_path):
+        result = self._import(importer, tmp_path, "10.0.0.1/32")
+        assert result.ranges == 0
+        assert _read_rows(org_dir, "ranges")[0][0] == "10.0.0.1"
+
+    @pytest.mark.parametrize(
+        ("entry", "reason"),
+        [
+            ("10.0.0.5/24", "not the start of a range, use 10.0.0.0/24 or 10.0.0.5"),
+            ("10.0.0.0/33", "not a valid IP address or CIDR range"),
+            ("0.0.0.0/0", "covers every address"),
+        ],
+    )
+    def test_skips_unusable_ranges(self, importer, tmp_path, entry, reason):
+        result = self._import(importer, tmp_path, "10.0.0.1", entry)
+        assert [row.reason for row in result.skipped_rows] == [reason]

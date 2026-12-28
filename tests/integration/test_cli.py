@@ -115,3 +115,26 @@ def test_lookup_shows_conflicting_databases(run, import_rows, tmp_path):
         "cloud",
         "office",
     ]
+
+
+def test_ranges_tag_private_ips_from_files_and_cidr_blocks(run, import_rows, tmp_path):
+    import_rows("cloud", "10.20.0.0/16,CORP,vpc")
+    (tmp_path / "ips.txt").write_text("10.20.3.4 10.99.0.1")
+
+    run("lookup", "-f", "ips.txt", "-o", "file.json")
+    run("lookup", "10.20.3.0/30", "-o", "block.json")
+
+    assert [r["ip"] for r in json.loads((tmp_path / "file.json").read_text())] == ["10.20.3.4"]
+    assert [r["org_id"] for r in json.loads((tmp_path / "block.json").read_text())] == ["CORP", "CORP"]
+
+
+def test_single_lookup_shows_the_matching_range(run, import_rows):
+    import_rows("cloud", "10.20.0.0/16,CORP,vpc")
+    assert "Org Range: 10.20.0.0/16" in run("lookup", "10.20.3.4").output
+
+
+def test_exported_ranges_can_be_imported_again(run, import_rows, tmp_path):
+    import_rows("cloud", "10.20.0.0/16,CORP,vpc")
+    run("org", "export", "cloud", "-o", "copy.csv")
+    assert run("org", "import", "copy.csv").exit_code == 0
+    assert "CORP" in run("lookup", "10.20.3.4").output

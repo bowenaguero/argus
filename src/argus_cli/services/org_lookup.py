@@ -1,3 +1,4 @@
+import ipaddress
 import sqlite3
 from contextlib import suppress
 from pathlib import Path
@@ -35,9 +36,13 @@ class OrgLookup:
                 conn.row_factory = sqlite3.Row
                 # connect() does not read the file, so a damaged one only fails on the first query.
                 conn.execute("SELECT ip, org_id, platform FROM data LIMIT 1").fetchone()
+                prefixes = conn.execute(
+                    "SELECT DISTINCT CAST(substr(ip, instr(ip, '/') + 1) AS INTEGER) FROM data WHERE instr(ip, '/')"
+                ).fetchall()
                 self.connections.append({
                     "name": db_file.stem,
                     "conn": conn,
+                    "prefixes": sorted((row[0] for row in prefixes), reverse=True),
                 })
                 loaded_count += 1
             except Exception:
@@ -47,8 +52,9 @@ class OrgLookup:
         return self.has_org_dbs
 
     def lookup_ip(self, ip: str) -> dict | None:
-        """Return every database entry for an IP. The first database by name sets the main org ID and platform."""
+        """Return the closest entry for an IP in each database, most specific first, then by database name."""
         matches = [match for db in self.connections if (match := self._lookup_in_database(ip, db))]
+        matches.sort(key=lambda match: self._prefix_length(match["entry"]), reverse=True)
         if not matches:
             return None
 
@@ -64,14 +70,35 @@ class OrgLookup:
         self.load_databases()
         return self.lookup_ip(ip) is not None
 
+    @staticmethod
+    def _prefix_length(entry: str) -> int:
+        return ipaddress.ip_network(entry).prefixlen
+
+    @staticmethod
+    def _candidate_entries(ip: str, prefixes: list[int]) -> list[str]:
+        """List the stored values that would cover an IP, most specific first."""
+        address = ipaddress.ip_address(ip)
+        ranges = (
+            str(ipaddress.ip_network((address, prefix), strict=False))
+            for prefix in prefixes
+            if prefix <= address.max_prefixlen
+        )
+        return [str(address), *ranges]
+
     def _lookup_in_database(self, ip: str, db: dict) -> dict | None:
         try:
-            row = db["conn"].execute("SELECT org_id, platform FROM data WHERE ip = ?", (ip,)).fetchone()
+            for entry in self._candidate_entries(ip, db["prefixes"]):
+                row = db["conn"].execute("SELECT org_id, platform FROM data WHERE ip = ?", (entry,)).fetchone()
+                if row:
+                    return {
+                        "database": db["name"],
+                        "entry": entry,
+                        "org_id": row["org_id"],
+                        "platform": row["platform"],
+                    }
         except sqlite3.Error:
             self.unreadable.add(db["name"])
-            return None
-
-        return {"database": db["name"], "org_id": row["org_id"], "platform": row["platform"]} if row else None
+        return None
 
     def close(self):
         for db in self.connections:

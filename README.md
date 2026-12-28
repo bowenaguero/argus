@@ -51,7 +51,10 @@ Import your organization's IP data so lookups automatically tag managed IPs with
 ip,org_id,platform
 10.0.0.1,org-identifier-1,aws
 10.0.0.2,org-identifier-2,azure
+10.20.0.0/16,org-identifier-1,aws
 ```
+
+The `ip` column accepts single addresses and CIDR ranges. Every IP inside a range is tagged. When entries overlap, the most specific one wins.
 
 **JSON** (array of objects with `ip`, `org_id`, `platform` keys):
 
@@ -62,9 +65,9 @@ ip,org_id,platform
 ]
 ```
 
-Header names can use any letter case. Argus lists the rows it skips and why, such as an invalid IP, a blank value or a duplicate.
+Header names can use any letter case. Argus lists the rows it skips and why, such as an invalid IP, a range that does not start on its boundary, a blank value or a duplicate.
 
-If several databases list the same IP, results show every match with its database name. The first database by name sets `org_id` and `platform`, and `org_matches` in JSON and CSV output holds them all.
+If several databases list the same IP, results show every match with its database name. The most specific entry sets `org_id` and `platform` (ties go to the first database by name), and `org_matches` in JSON and CSV output holds them all.
 
 ### Commands
 
