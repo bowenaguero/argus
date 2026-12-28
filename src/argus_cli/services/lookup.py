@@ -42,10 +42,8 @@ class GeoIPLookup:
     def lookup_ip(self, city_reader, asn_reader, proxy_db, ipinfo_reader, ip: str) -> dict:
         logger.debug(f"Looking up IP: {ip}")
         try:
-            city_resp = city_reader.city(ip)
-            asn_resp = asn_reader.asn(ip)
-        except geoip2.errors.AddressNotFoundError:
-            return {"ip": ip, "error": "IP not found in database"}
+            city_resp = self._find_record(city_reader.city, ip)
+            asn_resp = self._find_record(asn_reader.asn, ip)
         except ValueError:
             return {"ip": ip, "error": "Invalid IP format"}
         except Exception as e:
@@ -54,20 +52,29 @@ class GeoIPLookup:
         result = {
             "ip": ip,
             "domain": None,
-            "city": city_resp.city.name if city_resp.city.name else None,
-            "region": (
-                city_resp.subdivisions.most_specific.name if city_resp.subdivisions.most_specific.name else None
-            ),
-            "country": city_resp.country.name if city_resp.country.name else None,
-            "iso_code": (city_resp.country.iso_code if city_resp.country.iso_code else None),
-            "postal": city_resp.postal.code if city_resp.postal.code else None,
-            "asn": (asn_resp.autonomous_system_number if asn_resp.autonomous_system_number else None),
-            "asn_org": (asn_resp.autonomous_system_organization if asn_resp.autonomous_system_organization else None),
+            "city": None,
+            "region": None,
+            "country": None,
+            "iso_code": None,
+            "postal": None,
+            "asn": None,
+            "asn_org": None,
             "org_managed": False,
             "org_id": None,
             "platform": None,
             "error": None,
         }
+
+        if city_resp:
+            result["city"] = city_resp.city.name or None
+            result["region"] = city_resp.subdivisions.most_specific.name or None
+            result["country"] = city_resp.country.name or None
+            result["iso_code"] = city_resp.country.iso_code or None
+            result["postal"] = city_resp.postal.code or None
+
+        if asn_resp:
+            result["asn"] = asn_resp.autonomous_system_number or None
+            result["asn_org"] = asn_resp.autonomous_system_organization or None
 
         if proxy_db and self.has_proxy_db:
             self._enrich_proxy(result, proxy_db, ip)
@@ -75,14 +82,33 @@ class GeoIPLookup:
         if ipinfo_reader and self.has_ipinfo_db:
             self._enrich_ipinfo(result, ipinfo_reader, ip)
 
-        if self.org_lookup.has_org_dbs:
-            org_result = self.org_lookup.lookup_ip(ip)
-            if org_result:
-                result["org_managed"] = org_result["org_managed"]
-                result["org_id"] = org_result["org_id"]
-                result["platform"] = org_result["platform"]
+        self._enrich_org(result, ip)
+
+        if not city_resp and not asn_resp and not self._has_enrichment(result):
+            return {"ip": ip, "error": "IP not found in database"}
 
         return result
+
+    @staticmethod
+    def _find_record(lookup, ip: str):
+        """Return the record for an IP, or None if that database has no entry for it."""
+        try:
+            return lookup(ip)
+        except geoip2.errors.AddressNotFoundError:
+            return None
+
+    @staticmethod
+    def _has_enrichment(result: dict) -> bool:
+        return any(result.get(field) for field in ("org_managed", "domain", "proxy_type", "isp", "usage_type"))
+
+    def _enrich_org(self, result: dict, ip: str) -> None:
+        if not self.org_lookup.has_org_dbs:
+            return
+        org_result = self.org_lookup.lookup_ip(ip)
+        if org_result:
+            result["org_managed"] = org_result["org_managed"]
+            result["org_id"] = org_result["org_id"]
+            result["platform"] = org_result["platform"]
 
     def _enrich_proxy(self, result: dict, proxy_db, ip: str) -> None:
         proxy_record = proxy_db.get_all(ip)
