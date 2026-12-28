@@ -4,10 +4,12 @@ import re
 import shutil
 import tarfile
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 
+import maxminddb
 import requests
 from rich.console import Console
 from rich.markup import escape
@@ -22,16 +24,15 @@ from rich.progress import (
 
 from ..core.exceptions import ConfigurationError, DatabaseError
 from ..utils.logger import get_logger
-from .greynoise import GreyNoiseReader
 
 logger = get_logger()
 
 IP2PROXY_DB_CODE = "PX11LITEBIN"
 IPINFO_EDITION_ID = "ipinfo_lite"
 GREYNOISE_EDITION_ID = "greynoise_psychic"
-GREYNOISE_REFRESH_HOURS = 168  # a 30-day window changes slowly, and the download is large
-GREYNOISE_DAYS = 30
-GREYNOISE_TIMEOUT = 600  # the server builds the date range before it sends the first byte
+GREYNOISE_REFRESH_HOURS = 168  # free plans allow two downloads a week
+GREYNOISE_URL = "https://api.greynoise.io/v1/psychic/snapshots"
+GREYNOISE_WINDOWS = (30, 7)  # days; plans without 30 days of history still allow 7
 SECRET_PARAMS = ("license_key", "token")
 
 
@@ -150,24 +151,24 @@ class DatabaseManager:
             return True
 
     def download_greynoise_database(self, api_key: str, db_path: str) -> bool:
-        if not self.needs_download(GREYNOISE_EDITION_ID, hours=GREYNOISE_REFRESH_HOURS):
+        if os.path.exists(db_path) and not self.needs_download(GREYNOISE_EDITION_ID, hours=GREYNOISE_REFRESH_HOURS):
             return True
 
-        logger.debug("Downloading GreyNoise Psychic database (30-day range, Model 2)")
-        end_date = datetime.now(timezone.utc).date()
-        start_date = end_date - timedelta(days=GREYNOISE_DAYS - 1)
-        url = f"https://psychic.labs.greynoise.io/v1/psychic/generate/{start_date}/{end_date}/2"
-        temp_file = str(self.config.data_dir / "temp_greynoise.bin")
-
-        self.console.print("[dim]GreyNoise (30-day range) — first download may take a few minutes[/dim]")
+        logger.debug("Downloading GreyNoise Psychic database")
+        temp_file = str(self.config.data_dir / "temp_greynoise.mmdb")
 
         try:
-            self._download_file(url, temp_file, "GreyNoise Psychic", {"key": api_key}, GREYNOISE_TIMEOUT)
-            GreyNoiseReader(temp_file).close()
+            self._download_greynoise_snapshot(api_key, temp_file)
+            maxminddb.open_database(temp_file).close()
             shutil.move(temp_file, db_path)
             self._update_state(GREYNOISE_EDITION_ID)
         except Exception as e:
             self.console.print(f"[red]✗ Error:[/red] {escape(str(e).replace(api_key, '***'))}", style="bold")
+            if "feature not allowed" in str(e):
+                self.console.print(
+                    "[yellow]i[/yellow] This GreyNoise account has no access to Psychic downloads. "
+                    "Free accounts need a business or student email."
+                )
             if os.path.exists(temp_file):
                 os.remove(temp_file)
             if os.path.exists(db_path):
@@ -178,8 +179,19 @@ class DatabaseManager:
             self.console.print("[green]✓[/green] GreyNoise Psychic database downloaded successfully")
             return True
 
+    def _download_greynoise_snapshot(self, api_key: str, temp_file: str) -> None:
+        for days in GREYNOISE_WINDOWS:
+            body = {"model": "2", "days": days, "format": "mmdb"}
+            try:
+                self._download_file(GREYNOISE_URL, temp_file, f"GreyNoise ({days} days)", {"key": api_key}, body)
+            except requests.exceptions.HTTPError as e:
+                if "lookback" not in str(e) or days == GREYNOISE_WINDOWS[-1]:
+                    raise
+            else:
+                return
+
     def _download_file(
-        self, url: str, temp_file: str, description: str, headers: dict | None = None, timeout: int = 60
+        self, url: str, temp_file: str, description: str, headers: dict | None = None, body: dict | None = None
     ) -> None:
         with Progress(
             SpinnerColumn(),
@@ -191,9 +203,10 @@ class DatabaseManager:
         ) as progress:
             task = progress.add_task(f"Downloading {description}", total=None)
 
-            with requests.get(url, stream=True, timeout=timeout, headers=headers) as r:
+            send = partial(requests.post, json=body) if body else requests.get
+            with send(url, stream=True, timeout=60, headers=headers) as r:
                 if r.status_code >= 400:
-                    reason = "Invalid or expired download token. " if r.status_code in [401, 403] else ""
+                    reason = "Invalid or expired download token. " if r.status_code in [401, 403] and not body else ""
                     msg = f"{r.status_code} {r.reason}: {reason}{r.text[:500]}"
                     raise requests.exceptions.HTTPError(msg)
 

@@ -1,3 +1,4 @@
+import ipaddress
 import os
 from dataclasses import dataclass
 
@@ -14,7 +15,6 @@ from rich.progress import (
 )
 
 from ..utils.logger import get_logger
-from .greynoise import GreyNoiseReader
 from .org_lookup import OrgLookup
 
 logger = get_logger()
@@ -141,19 +141,23 @@ class GeoIPLookup:
         except Exception:
             logger.debug(f"IPinfo lookup failed for {ip}")
 
-    def _enrich_greynoise(self, result: dict, greynoise_reader: GreyNoiseReader, ip: str) -> None:
-        record = greynoise_reader.lookup(ip)
-        result["greynoise_seen"] = record is not None
-        if record:
-            result["greynoise_classification"] = record["classification"]
-            result["greynoise_3wh"] = record["3wh"]
+    def _enrich_greynoise(self, result: dict, greynoise_reader: maxminddb.Reader, ip: str) -> None:
+        if ipaddress.ip_address(ip).version != 4:  # GreyNoise only covers IPv4
+            return
+        record = greynoise_reader.get(ip)
+        if not isinstance(record, dict) or not record.get("seen", True):
+            result["greynoise_seen"] = False
+            return
+        result["greynoise_seen"] = True
+        result["greynoise_classification"] = record.get("classification") or "unknown"
+        result["greynoise_3wh"] = record.get("handshake_complete")
 
-    def _open_greynoise(self) -> GreyNoiseReader | None:
+    def _open_greynoise(self) -> maxminddb.Reader | None:
         if not self.greynoise_db_path or not os.path.exists(self.greynoise_db_path):
             return None
         try:
-            return GreyNoiseReader(self.greynoise_db_path)
-        except (OSError, ValueError) as e:
+            return maxminddb.open_database(self.greynoise_db_path)
+        except (OSError, maxminddb.InvalidDatabaseError) as e:
             logger.warning(f"GreyNoise results are unavailable: {e}")
             return None
 

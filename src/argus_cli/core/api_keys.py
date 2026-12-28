@@ -24,7 +24,7 @@ API_KEYS = [
         "key": "greynoise_api_key",
         "name": "GreyNoise",
         "prompt": "Enter your GreyNoise API key",
-        "info": "Get your GreyNoise API key (your account needs access to Psychic downloads):",
+        "info": "Get your GreyNoise API key (free accounts need a business or student email):",
         "link": "https://viz.greynoise.io",
     },
 ]
