@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.0.10](https://github.com/bowenaguero/argus/compare/argus-v0.0.9...argus-v0.0.10) (2026-12-28)
+
+
+### Features
+
+* tag IPs inside imported CIDR ranges ([#45](https://github.com/bowenaguero/argus/issues/45)) ([0a8c72d](https://github.com/bowenaguero/argus/commit/0a8c72d2c6cdd1884421629894d26b6aad15eac9))
+
+
+### Bug Fixes
+
+* correct org tagging, protect org data and explain skipped rows ([#44](https://github.com/bowenaguero/argus/issues/44)) ([22b290e](https://github.com/bowenaguero/argus/commit/22b290e573208e7725b80c2e99c9df6d477ed36c))
+* infer the output format from the file extension ([8d2f9c2](https://github.com/bowenaguero/argus/commit/8d2f9c20733c9ae047a623614e26a6c08ab0c3be))
+* infer the output format from the file extension ([7817b5f](https://github.com/bowenaguero/argus/commit/7817b5f2dc820dc2d2afe93b01bba4ab5fe66bae))
+* keep org-managed private IPs from files and CIDR blocks ([9a684d6](https://github.com/bowenaguero/argus/commit/9a684d6ce16909f9e0cf7a06b7637ef269316a5b))
+* keep org-managed private IPs from files and CIDR blocks ([f883b4a](https://github.com/bowenaguero/argus/commit/f883b4af91bd6d8e89adb276aefbd4e130b06965))
+* keep other results when one database has no record for an IP ([208493a](https://github.com/bowenaguero/argus/commit/208493a5e4f761c45d17574bbc4f80acfbf18e48))
+* keep other results when one database has no record for an IP ([b24036f](https://github.com/bowenaguero/argus/commit/b24036f642d8a8d6e6639fe89a911301711c090d))
+* keep the working IP2Proxy database when a download is corrupt ([7395ea7](https://github.com/bowenaguero/argus/commit/7395ea76d06a3275cc5561d843d1df3aee33536d))
+* keep the working IP2Proxy database when a download is corrupt ([86a46cc](https://github.com/bowenaguero/argus/commit/86a46cc1dae5fef28ca744fc0d77e313e1af616c))
+* stop exposing license keys in errors and file permissions ([c4384ce](https://github.com/bowenaguero/argus/commit/c4384ce98021b3c71ac370ecc5e80d1cc5069e3a))
+* stop exposing license keys in errors and file permissions ([5f1e5e0](https://github.com/bowenaguero/argus/commit/5f1e5e06b890cbecd8c1d670407b84a48ee7e8af))
+
 ## [0.0.9](https://github.com/bowenaguero/argus/compare/argus-v0.0.8...argus-v0.0.9) (2026-04-23)
 
 
