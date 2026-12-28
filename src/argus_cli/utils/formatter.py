@@ -46,6 +46,9 @@ class ResultFormatter:
         if result.get("org_managed"):
             org_text = f"✓ {self._describe_org(result)}"
             lines.append(Text("Org Managed: ", style="bright_green") + Text(org_text, style="bright_cyan"))
+            matches = result.get("org_matches") or []
+            if matches and "/" in matches[0]["entry"]:
+                lines.append(Text("Org Range: ", style="bright_green") + Text(matches[0]["entry"]))
 
         location_parts = [p for p in [result.get("city"), result.get("country")] if p]
         if location_parts:

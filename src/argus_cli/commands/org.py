@@ -32,8 +32,10 @@ class OrgCommand:
         result = importer.import_file(file, db_name, force=force)
 
         self._report_problems(result)
+        ranges = f", {result.ranges:,} ranges" if result.ranges else ""
         self.console.print(
-            f"[green]✓[/green] Created org database: [cyan]{escape(db_name)}[/cyan] ({result.imported:,} IPs)"
+            f"[green]✓[/green] Created org database: [cyan]{escape(db_name)}[/cyan] "
+            f"({result.imported - result.ranges:,} IPs{ranges})"
         )
 
     def _report_problems(self, result: ImportResult) -> None:
@@ -46,7 +48,7 @@ class OrgCommand:
 
         if result.ipv6:
             self.console.print(
-                f"[yellow]Imported {result.ipv6} IPv6 address(es), but argus lookup supports only IPv4[/yellow]"
+                f"[yellow]Imported {result.ipv6} IPv6 row(s), but argus lookup supports only IPv4[/yellow]"
             )
 
     def _db_path(self, name: str) -> Path:
@@ -69,7 +71,7 @@ class OrgCommand:
 
         table = Table(show_header=True, header_style="bold magenta")
         table.add_column("Name", style="cyan")
-        table.add_column("IPs", justify="right")
+        table.add_column("Entries", justify="right")
         table.add_column("Size", justify="right")
 
         for db_file in db_files:
@@ -112,7 +114,7 @@ class OrgCommand:
             raise FileOperationError(f"Error writing to {output}: {e}") from e  # noqa: TRY003
 
         self.console.print(
-            f"[green]✓[/green] Exported [cyan]{escape(name)}[/cyan] ({len(rows):,} IPs) to {escape(str(output))}"
+            f"[green]✓[/green] Exported [cyan]{escape(name)}[/cyan] ({len(rows):,} entries) to {escape(str(output))}"
         )
 
     def remove_db(self, name: str, force: bool) -> None:

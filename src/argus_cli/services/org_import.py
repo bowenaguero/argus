@@ -27,6 +27,7 @@ class ImportResult:
     imported: int = 0
     skipped: int = 0
     skipped_rows: list[SkippedRow] = field(default_factory=list)
+    ranges: int = 0
     ipv6: int = 0
     db_path: str = ""
 
@@ -63,6 +64,7 @@ class OrgImporter:
             imported=len(result.valid_rows),
             skipped=len(result.skipped_rows),
             skipped_rows=result.skipped_rows,
+            ranges=sum("/" in row["ip"] for row in result.valid_rows),
             ipv6=sum(":" in row["ip"] for row in result.valid_rows),
             db_path=str(db_path),
         )
@@ -162,10 +164,17 @@ class OrgImporter:
             return parsed, f"missing {', '.join(missing)}"
 
         try:
-            parsed["ip"] = str(ipaddress.ip_address(parsed["ip"]))
+            network = ipaddress.ip_network(parsed["ip"], strict=False)
         except ValueError:
-            return parsed, "not a valid IP address"
+            return parsed, "not a valid IP address or CIDR range"
 
+        address = ipaddress.ip_address(parsed["ip"].split("/")[0])
+        if network.prefixlen == 0:
+            return parsed, "covers every address"
+        if address != network.network_address:
+            return parsed, f"not the start of a range, use {network} or {address}"
+
+        parsed["ip"] = str(address if network.num_addresses == 1 else network)
         return parsed, None
 
     def _write_sqlite(self, db_path: Path, rows: list[dict]) -> None:
